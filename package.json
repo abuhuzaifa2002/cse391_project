@@ -1,0 +1,9 @@
+{
+  "name": "qr-restaurant",
+  "private": true,
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix client install && npm install",
+    "dev": "concurrently -n server,client \"npm --prefix server run dev\" \"npm --prefix client run dev\""
+  },
+  "devDependencies": { "concurrently": "^8.2.2" }
+}
