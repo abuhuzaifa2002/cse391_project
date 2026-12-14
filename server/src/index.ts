@@ -11,6 +11,7 @@ import db, { newToken } from './db';
 
 type Role = 'admin' | 'kitchen' | 'waiter';
 type Status = 'Received' | 'Preparing' | 'Ready' | 'Served';
+type PaymentMethod = 'cash' | 'mobile_banking' | 'card';
 interface AuthedRequest extends Request { user?: { id: number; username: string; role: Role } }
 
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-change-me';
@@ -60,6 +61,7 @@ function getOrder(id: number) {
   ).get(id) as any;
   if (!o) return null;
   o.items = db.prepare('SELECT * FROM order_items WHERE order_id=?').all(id);
+  o.payment_method = (db.prepare('SELECT method FROM order_payment_preferences WHERE order_id=?').get(id) as { method: PaymentMethod } | undefined)?.method || null;
   o.total = o.items.reduce((s: number, i: any) => s + i.price * i.qty, 0);
   return o;
 }
@@ -111,6 +113,7 @@ app.get('/api/menu/:token', (req, res) => {
     table,
     categories: db.prepare('SELECT * FROM categories ORDER BY id').all(),
     items: db.prepare('SELECT * FROM menu_items ORDER BY id').all(),
+    pay_first: (db.prepare('SELECT value FROM app_settings WHERE key=?').get('pay_first') as { value: string }).value === '1',
   });
 });
 
@@ -119,6 +122,11 @@ app.post('/api/orders', (req, res) => {
   const table = db.prepare('SELECT * FROM dining_tables WHERE token=?').get(token) as any;
   if (!table) return res.status(404).json({ error: 'Invalid table' });
   if (!Array.isArray(items) || !items.length) return res.status(400).json({ error: 'Your cart is empty' });
+  const payFirst = (db.prepare('SELECT value FROM app_settings WHERE key=?').get('pay_first') as { value: string }).value === '1';
+  const method = req.body?.paymentMethod as PaymentMethod | undefined;
+  const paymentMethods: PaymentMethod[] = ['cash', 'mobile_banking', 'card'];
+  if (payFirst && !paymentMethods.includes(method!))
+    return res.status(400).json({ error: 'Choose a payment method before placing your order' });
 
   const create = db.transaction(() => {
     const oid = Number(db.prepare('INSERT INTO orders(table_id) VALUES(?)').run(table.id).lastInsertRowid);
@@ -128,6 +136,9 @@ app.post('/api/orders', (req, res) => {
       const qty = Math.min(20, Math.max(1, Number(it.qty) || 1));
       db.prepare('INSERT INTO order_items(order_id,item_id,name,price,qty,note) VALUES(?,?,?,?,?,?)')
         .run(oid, m.id, m.name, m.price, qty, String(it.note || '').slice(0, 200));
+    }
+    if (payFirst) {
+      db.prepare('INSERT INTO order_payment_preferences(order_id,method) VALUES(?,?)').run(oid, method);
     }
     return oid;
   });
@@ -142,7 +153,35 @@ app.post('/api/orders', (req, res) => {
 
 app.get('/api/track/:id', (req, res) => {
   const o = getOrder(Number(req.params.id));
-  o ? res.json(o) : res.status(404).json({ error: 'Order not found' });
+  if (!o) return res.status(404).json({ error: 'Order not found' });
+  const feedback = db.prepare('SELECT rating, suggestion FROM order_feedback WHERE order_id=?').get(o.id);
+  res.json({ ...o, feedback: feedback || null });
+});
+
+app.post('/api/feedback/:id', (req, res) => {
+  const orderId = Number(req.params.id);
+  const rating = Number(req.body?.rating);
+  const suggestion = typeof req.body?.suggestion === 'string' ? req.body.suggestion.trim() : '';
+  const token = String(req.body?.token || '');
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5)
+    return res.status(400).json({ error: 'Rating must be between 1 and 5' });
+  if (suggestion.length > 1000)
+    return res.status(400).json({ error: 'Suggestion must be 1000 characters or fewer' });
+  const order = db.prepare(
+    `SELECT o.id, o.status FROM orders o
+     JOIN dining_tables t ON t.id=o.table_id
+     WHERE o.id=? AND t.token=?`
+  ).get(orderId, token) as { id: number; status: Status } | undefined;
+  if (!order) return res.status(404).json({ error: 'Order not found for this table' });
+  if (order.status !== 'Served') return res.status(409).json({ error: 'Feedback is available after your order is served' });
+  if (db.prepare('SELECT 1 FROM order_feedback WHERE order_id=?').get(orderId))
+    return res.status(409).json({ error: 'Feedback has already been submitted for this order' });
+
+  const result = db.prepare(
+    'INSERT INTO order_feedback(order_id,rating,suggestion) VALUES(?,?,?) ON CONFLICT(order_id) DO NOTHING'
+  ).run(orderId, rating, suggestion);
+  if (!result.changes) return res.status(409).json({ error: 'Feedback has already been submitted for this order' });
+  res.status(201).json({ rating, suggestion });
 });
 
 // ---------- staff: orders ----------
@@ -169,6 +208,7 @@ app.get('/api/bills', auth('admin', 'waiter'), (_req, res) => {
   const rows = db.prepare('SELECT DISTINCT table_id FROM orders WHERE paid=0').all() as { table_id: number }[];
   res.json(rows.map((r) => billFor(r.table_id)));
 });
+
 app.post('/api/bills/:tableId/pay', auth('admin', 'waiter'), (req, res) => {
   db.prepare('UPDATE orders SET paid=1 WHERE table_id=? AND paid=0').run(Number(req.params.tableId));
   res.json({ ok: true });
@@ -176,6 +216,28 @@ app.post('/api/bills/:tableId/pay', auth('admin', 'waiter'), (req, res) => {
 
 // ---------- admin: menu ----------
 const adminOnly = auth('admin');
+app.get('/api/admin/settings/payment', adminOnly, (_req, res) => {
+  const setting = db.prepare('SELECT value FROM app_settings WHERE key=?').get('pay_first') as { value: string };
+  res.json({ pay_first: setting.value === '1' });
+});
+app.put('/api/admin/settings/payment', adminOnly, (req, res) => {
+  if (typeof req.body?.pay_first !== 'boolean')
+    return res.status(400).json({ error: 'pay_first must be a boolean' });
+  db.prepare('UPDATE app_settings SET value=? WHERE key=?').run(req.body.pay_first ? '1' : '0', 'pay_first');
+  res.json({ pay_first: req.body.pay_first });
+});
+
+app.get('/api/admin/feedback', adminOnly, (_req, res) => {
+  const feedback = db.prepare(
+    `SELECT f.id, f.order_id, f.rating, f.suggestion, f.created_at, t.number AS table_number
+     FROM order_feedback f
+     JOIN orders o ON o.id=f.order_id
+     JOIN dining_tables t ON t.id=o.table_id
+     ORDER BY f.created_at DESC, f.id DESC`
+  ).all();
+  res.json(feedback);
+});
+
 app.get('/api/admin/menu', adminOnly, (_req, res) => {
   res.json({
     categories: db.prepare('SELECT * FROM categories ORDER BY id').all(),

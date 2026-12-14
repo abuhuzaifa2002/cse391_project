@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, connectSocket, fmtTime, money } from '../api';
-import { Bill, Order } from '../types';
+import { Bill, Order, PAYMENT_METHOD_LABELS } from '../types';
 
 function BillCard({ bill, onPaid }: { bill: Bill; onPaid: () => void }) {
   const [cls, setCls] = useState('');
@@ -17,6 +17,11 @@ function BillCard({ bill, onPaid }: { bill: Bill; onPaid: () => void }) {
   return (
     <div className={`panel bill ${cls}`}>
       <h3>Receipt · Table {bill.table_number}</h3>
+      {bill.orders.map((order) => order.payment_method ? (
+        <p key={order.id} className="muted small-text bill-payment">
+          Order #{order.id} selected {PAYMENT_METHOD_LABELS[order.payment_method]} · not processed
+        </p>
+      ) : null)}
       <table>
         <tbody>
           {lines.map((i) => (
@@ -67,13 +72,14 @@ export default function Orders() {
       ) : (
         <div className="panel scroll">
           <table>
-            <thead><tr><th>#</th><th>Time</th><th>Table</th><th>Items</th><th>Total</th><th>Status</th><th>Paid</th></tr></thead>
+            <thead><tr><th>#</th><th>Time</th><th>Table</th><th>Items</th><th>Total</th><th>Payment method</th><th>Status</th><th>Paid</th></tr></thead>
             <tbody>
               {history.map((o) => (
                 <tr key={o.id}>
                   <td>{o.id}</td><td>{fmtTime(o.created_at)}</td><td>{o.table_number}</td>
                   <td>{o.items.map((i) => `${i.qty}× ${i.name}`).join(', ')}</td>
                   <td>{money(o.total)}</td>
+                  <td>{o.payment_method ? `${PAYMENT_METHOD_LABELS[o.payment_method]} (not processed)` : '—'}</td>
                   <td><span className={`badge s-${o.status}`}>{o.status}</span></td>
                   <td>{o.paid ? 'Yes' : 'No'}</td>
                 </tr>

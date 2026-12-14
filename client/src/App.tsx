@@ -18,7 +18,7 @@ function Protected({ roles, children }: { roles: Role[]; children: ReactNode }) 
   const links: { to: string; label: string; roles: Role[] }[] = [
     { to: '/kitchen', label: 'Live orders', roles: ['admin', 'kitchen', 'waiter'] },
     { to: '/orders', label: 'Bills & history', roles: ['admin', 'waiter'] },
-    { to: '/admin', label: 'Menu & tables', roles: ['admin'] },
+    { to: '/admin', label: 'Dashboard', roles: ['admin'] },
   ];
   return (
     <>

@@ -1,5 +1,16 @@
 export type Status = 'Received' | 'Preparing' | 'Ready' | 'Served';
 export type Role = 'admin' | 'kitchen' | 'waiter';
+export type PaymentMethod = 'cash' | 'mobile_banking' | 'card';
+export const PAYMENT_METHODS: { value: PaymentMethod; label: string }[] = [
+  { value: 'cash', label: 'Cash' },
+  { value: 'mobile_banking', label: 'Mobile banking' },
+  { value: 'card', label: 'Card' },
+];
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  cash: 'Cash',
+  mobile_banking: 'Mobile banking',
+  card: 'Card',
+};
 export const STATUSES: Status[] = ['Received', 'Preparing', 'Ready', 'Served'];
 
 export interface Category { id: number; name: string }
@@ -11,6 +22,12 @@ export interface OrderItem { id: number; item_id: number; name: string; price: n
 export interface Order {
   id: number; table_id: number; table_number: number; status: Status;
   paid: number; created_at: string; items: OrderItem[]; total: number;
+  feedback?: { rating: number; suggestion: string } | null;
+  payment_method?: PaymentMethod | null;
+}
+export interface CustomerFeedback {
+  id: number; order_id: number; table_number: number; rating: number;
+  suggestion: string; created_at: string;
 }
 export interface DiningTable { id: number; number: number; token: string }
 export interface User { token: string; username: string; role: Role }

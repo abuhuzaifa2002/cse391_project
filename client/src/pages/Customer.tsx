@@ -1,14 +1,23 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { api, connectSocket, money } from '../api';
-import { Category, MenuItem, Order, STATUSES } from '../types';
+import { Category, MenuItem, Order, PAYMENT_METHODS, PAYMENT_METHOD_LABELS, PaymentMethod, STATUSES } from '../types';
 
 interface CartLine { item: MenuItem; qty: number; note: string }
-interface MenuData { table: { id: number; number: number }; categories: Category[]; items: MenuItem[] }
+interface MenuData {
+  table: { id: number; number: number };
+  categories: Category[];
+  items: MenuItem[];
+  pay_first: boolean;
+}
 const QUICK_NOTES = ['No onion', 'Extra spicy', 'Less spicy', 'No ice', 'Less sugar'];
 
-function Tracker({ id }: { id: number }) {
+function Tracker({ id, token }: { id: number; token: string }) {
   const [order, setOrder] = useState<Order | null>(null);
+  const [rating, setRating] = useState(0);
+  const [suggestion, setSuggestion] = useState('');
+  const [feedbackError, setFeedbackError] = useState('');
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
   useEffect(() => {
     api<Order>(`/track/${id}`).then(setOrder).catch(() => {});
     const socket = connectSocket();
@@ -18,9 +27,29 @@ function Tracker({ id }: { id: number }) {
   }, [id]);
   if (!order) return null;
   const step = STATUSES.indexOf(order.status);
+  const submitFeedback = async () => {
+    setSubmittingFeedback(true);
+    setFeedbackError('');
+    try {
+      const feedback = await api<{ rating: number; suggestion: string }>(`/feedback/${id}`, {
+        method: 'POST',
+        body: { token, rating, suggestion },
+      });
+      setOrder({ ...order, feedback });
+    } catch (e: any) {
+      setFeedbackError(e.message);
+    } finally {
+      setSubmittingFeedback(false);
+    }
+  };
   return (
-    <div className="panel">
+    <div className="panel tracker-card">
       <div className="row"><strong>Order #{order.id}</strong><span>{money(order.total)}</span></div>
+      {order.payment_method && (
+        <p className="muted small-text">
+          Selected payment: {PAYMENT_METHOD_LABELS[order.payment_method]} · payment is not processed online
+        </p>
+      )}
       <ol className="steps">
         {STATUSES.map((s, i) => (
           <li key={s} className={i < step ? 'done' : i === step ? 'current' : ''}>{s}</li>
@@ -31,6 +60,47 @@ function Tracker({ id }: { id: number }) {
           <li key={i.id}>{i.qty}× {i.name}{i.note && <span className="muted"> ({i.note})</span>}</li>
         ))}
       </ul>
+      {order.status === 'Served' && (
+        <section className="feedback-form">
+          <h3>How was your meal?</h3>
+          {order.feedback ? (
+            <p className="muted">Thank you for your {order.feedback.rating}-star rating! Your feedback has been received.</p>
+          ) : (
+            <>
+              <p className="muted small-text">We’d love your rating and suggestions.</p>
+              <fieldset className="rating-picker">
+                <legend>Your rating</legend>
+                {[1, 2, 3, 4, 5].map((value) => (
+                  <label key={value} className={`rating-option ${rating >= value ? 'selected' : ''}`}>
+                    <input
+                      type="radio"
+                      name={`rating-${id}`}
+                      value={value}
+                      checked={rating === value}
+                      onChange={() => setRating(value)}
+                    />
+                    <span aria-hidden="true">★</span>
+                    <span className="sr-only">{value} {value === 1 ? 'star' : 'stars'}</span>
+                  </label>
+                ))}
+              </fieldset>
+              <label>Suggestion (optional)
+                <textarea
+                  rows={3}
+                  maxLength={1000}
+                  value={suggestion}
+                  placeholder="Tell us what you enjoyed or how we can improve."
+                  onChange={(event) => setSuggestion(event.target.value)}
+                />
+              </label>
+              {feedbackError && <p className="error">{feedbackError}</p>}
+              <button className="btn primary" disabled={!rating || submittingFeedback} onClick={submitFeedback}>
+                {submittingFeedback ? 'Sending…' : 'Send feedback'}
+              </button>
+            </>
+          )}
+        </section>
+      )}
     </div>
   );
 }
@@ -46,6 +116,7 @@ export default function Customer() {
   const [qty, setQty] = useState(1);
   const [note, setNote] = useState('');
   const [view, setView] = useState<'menu' | 'cart' | 'orders'>('menu');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | ''>('');
   const [orderIds, setOrderIds] = useState<number[]>(() => JSON.parse(localStorage.getItem(storeKey) || '[]'));
   const [placing, setPlacing] = useState(false);
 
@@ -57,6 +128,7 @@ export default function Customer() {
 
   const total = useMemo(() => cart.reduce((s, l) => s + l.item.price * l.qty, 0), [cart]);
   const count = cart.reduce((s, l) => s + l.qty, 0);
+  const payFirst = data?.pay_first ?? false;
 
   const openPicker = (item: MenuItem) => { setPicking(item); setQty(1); setNote(''); };
   const addToCart = () => {
@@ -70,7 +142,11 @@ export default function Customer() {
     try {
       const o = await api<Order>('/orders', {
         method: 'POST',
-        body: { token, items: cart.map((l) => ({ itemId: l.item.id, qty: l.qty, note: l.note })) },
+        body: {
+          token,
+          items: cart.map((l) => ({ itemId: l.item.id, qty: l.qty, note: l.note })),
+          ...(payFirst ? { paymentMethod } : {}),
+        },
       });
       const ids = [o.id, ...orderIds];
       setOrderIds(ids);
@@ -148,10 +224,30 @@ export default function Customer() {
           ))}
           {!cart.length && <p className="muted">Your cart is empty.</p>}
           <div className="row total"><strong>Total</strong><strong>{money(total)}</strong></div>
+          {payFirst && (
+            <section className="payment-choice">
+              <h3>Choose a payment method</h3>
+              <p className="muted small-text">Payment is not processed online. Staff will collect and confirm it.</p>
+              <div className="payment-methods">
+                {PAYMENT_METHODS.map((method) => (
+                  <label key={method.value} className={`payment-method ${paymentMethod === method.value ? 'selected' : ''}`}>
+                    <input
+                      type="radio"
+                      name="payment-method"
+                      value={method.value}
+                      checked={paymentMethod === method.value}
+                      onChange={() => setPaymentMethod(method.value)}
+                    />
+                    {method.label}
+                  </label>
+                ))}
+              </div>
+            </section>
+          )}
           {error && <p className="error">{error}</p>}
           <div className="row">
             <button className="btn" onClick={() => setView('menu')}>Add more</button>
-            <button className="btn primary" disabled={!cart.length || placing} onClick={place}>
+            <button className="btn primary" disabled={!cart.length || placing || (payFirst && !paymentMethod)} onClick={place}>
               {placing ? 'Placing…' : 'Place order'}
             </button>
           </div>
@@ -161,7 +257,7 @@ export default function Customer() {
       {view === 'orders' && (
         <div className="stack">
           {!orderIds.length && <p className="muted">You have not placed an order yet.</p>}
-          {orderIds.map((id) => <Tracker key={id} id={id} />)}
+          {orderIds.map((id) => <Tracker key={id} id={id} token={token || ''} />)}
         </div>
       )}
 
