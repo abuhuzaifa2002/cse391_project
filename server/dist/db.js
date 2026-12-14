@@ -28,7 +28,17 @@ CREATE TABLE IF NOT EXISTS orders(
 CREATE TABLE IF NOT EXISTS order_items(
   id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
   item_id INTEGER, name TEXT NOT NULL, price REAL NOT NULL, qty INTEGER NOT NULL, note TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS order_feedback(
+  id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL UNIQUE REFERENCES orders(id) ON DELETE CASCADE,
+  rating INTEGER NOT NULL CHECK(rating BETWEEN 1 AND 5), suggestion TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS app_settings(
+  key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS order_payment_preferences(
+  order_id INTEGER PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+  method TEXT NOT NULL CHECK(method IN ('cash','mobile_banking','card')));
 `);
+db.prepare('INSERT OR IGNORE INTO app_settings(key,value) VALUES(?,?)').run('pay_first', '0');
 const newToken = () => crypto_1.default.randomBytes(6).toString('hex');
 exports.newToken = newToken;
 // ---- Seed data (runs only on first start) ----
